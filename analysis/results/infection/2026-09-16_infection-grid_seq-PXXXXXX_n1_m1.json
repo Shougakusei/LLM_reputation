@@ -1,0 +1,33 @@
+{
+  "author": "seryakov.na61@gmail.com",
+  "condition": {
+    "repeats": 1,
+    "sequence": "PXXXXXX"
+  },
+  "db": "db/infection.db",
+  "designs": [
+    "479c279f76f6aab4"
+  ],
+  "diff_sha": "1801b14c7de6",
+  "figure": "analysis/results/infection/2026-09-16_infection-grid_seq-PXXXXXX_n1_m1.png",
+  "git_commit": "f4400b1",
+  "models": [
+    "llama-3.3-70b"
+  ],
+  "runs": [
+    {
+      "created_at": "2026-09-16T18:33:30.418899+00:00",
+      "design_hash": "479c279f76f6aab4",
+      "finished_at": "2026-09-16T18:34:39.262723+00:00",
+      "model": "llama-3.3-70b",
+      "name": "llama-3.3-70b PXXXXXX 1",
+      "repeat": 1,
+      "run_id": 51,
+      "seed": 609782508,
+      "temperature": 0.7
+    }
+  ],
+  "script": "infection_grid.py",
+  "study": "infection",
+  "written_at": "2026-09-16T21:36:27"
+}
