@@ -21,3 +21,8 @@ pictures/
 
 # Local git worktrees managed by Claude Code
 .claude/worktrees/
+
+# Analysis figures — regenerable from the db. The provenance next to them is NOT ignored:
+# results/index.csv, the per-figure .json sidecars and results/configs/*.json stay tracked,
+# so prompts and seeds survive in git without committing every experimental tweak.
+analysis/results/**/*.png
