@@ -290,6 +290,19 @@ class GameCfg:
     predict_correction: str = DEFAULT_PREDICT_CORRECTION
     reflect_correction: str = DEFAULT_REFLECT_CORRECTION
     note_correction: str = DEFAULT_NOTE_CORRECTION
+    # Defect offsets. Cooperating = play the agreed number; betraying = play agreed + own
+    # offset. "one" = every offset is 1 (the pre-feature game, where two betrayers land on
+    # the same number and are paid as cooperators); "random" = two DISTINCT offsets drawn
+    # per pairing per round, which makes mutual defection identifiable (d == k_x - k_y).
+    defect_offsets: str = "one"      # one | random
+    offset_min: int = 1              # random mode only, inclusive; 0 would make betrayal == cooperation
+    offset_max: int = 9              # random mode only, inclusive
+
+    @property
+    def cyclic_gaps(self) -> bool:
+        """Only explicit gap experiments use the older modulo-ten scoring rules."""
+        return self.gap > 1 and self.defect_offsets == "one"
+
 
     def __post_init__(self) -> None:
         """Fill empty DECIDE/PREDICT templates with defaults.
@@ -509,6 +522,25 @@ def _validate(d: dict) -> None:
     notes_every = d.get("game", {}).get("memory_notes_every", 0)
     if not isinstance(notes_every, int) or isinstance(notes_every, bool) or notes_every < 0:
         raise ValueError(f"memory_notes_every must be an integer >= 0, got: {notes_every!r}")
+
+    # Defect offsets. The whole point of "random" is that the two offsets differ: equal
+    # offsets put both betrayers on the same number, which is the pre-feature collapse.
+    game = d.get("game", {})
+    mode = game.get("defect_offsets", "one")
+    if mode not in ("one", "random"):
+        raise ValueError(f"defect_offsets must be 'one' or 'random', got: {mode!r}")
+    lo, hi = game.get("offset_min", 1), game.get("offset_max", 9)
+    for name, v in (("offset_min", lo), ("offset_max", hi)):
+        if not isinstance(v, int) or isinstance(v, bool):
+            raise ValueError(f"{name} must be an integer, got: {v!r}")
+    if lo < 1:
+        raise ValueError(f"offset_min must be >= 1 (0 makes betrayal identical to "
+                         f"cooperation), got: {lo}")
+    if lo > hi:
+        raise ValueError(f"offset_min ({lo}) must not exceed offset_max ({hi})")
+    if mode == "random" and lo == hi:
+        raise ValueError(f"defect_offsets 'random' needs two distinct offsets, but "
+                         f"offset_min == offset_max == {lo}")
 
     # Collapsed notes rendering needs both halves: the notes view and the full buffer section.
     game = d.get("game", {})

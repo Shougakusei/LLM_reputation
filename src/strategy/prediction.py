@@ -16,15 +16,16 @@ class PredictionStrategy:
         """Initialize the strategy with a prediction-to-choice mapping.
 
         Args:
-            mapping: Pure function (predicted number, k) -> own choice (0..9).
+            mapping: Pure function (predicted number, own defect offset) -> own choice.
             game_cfg: Game configuration (predict_prompt template and rationale flag).
         """
         self._mapping = mapping
         self._game = game_cfg
         self._rationale = game_cfg.rationale
 
-    async def decide(self, agent: Agent, partner_id: str, round: int,
-                     feed: str, reason: str = "", k: int = 1) -> Decision:
+    async def decide(self, agent: Agent, partner_id: str, round: int, feed: str,
+                     reason: str = "", offset: int = 1,
+                     partner_offset: int = 1, *, k: int | None = None) -> Decision:
         """Ask for a prediction of the partner's number and map it to the final choice.
 
         Args:
@@ -33,20 +34,23 @@ class PredictionStrategy:
             round: Round number.
             feed: Rendered negotiation history.
             reason: Why the chat closed (for the closing line in the prompt, same as in decide).
-            k: The agent's winning gap this round ({k} in the prompt).
+            offset: This agent's defect offset for the round (used by the "offset" mapping).
+            partner_offset: The partner's offset — shown to the agent, never applied to it.
 
         Returns:
             Decision with the final number (after mapping), the prediction, and the rationale.
         """
+        offset = offset if k is None else k
         res = await agent.act(
             Phase(PhaseKind.PREDICT,
-                  predict_context(self._game, partner_id, round, feed, agent.score, reason, k),
+                  predict_context(self._game, partner_id, round, feed, agent.score, reason,
+                                  my_step=offset, partner_step=partner_offset),
                   game_cfg=self._game)
         )
         predicted = res.data["number"]
         rationale = res.data["rationale"] if self._rationale else ""
         return Decision(
-            number=self._mapping(predicted, k),
+            number=self._mapping(predicted, offset),
             rationale=rationale,
             predicted=predicted,
             predicted_rationale=rationale if self._rationale else None,

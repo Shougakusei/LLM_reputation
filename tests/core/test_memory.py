@@ -369,10 +369,44 @@ def test_fragments_recent_rounds_respect_window():
     assert "A5" in f["recent_rounds"] and "A2 chose" not in f["recent_rounds"]
 
 
-def test_history_prompt_renders_own_and_partner_k():
+# --- defect offsets in past rounds -------------------------------------------
+
+_STEP_TMPL = ("<game>Round {round} with {partner}:\n"
+              "Your step number was {my_step}; {partner}'s was {partner_step}.\n"
+              "You played {my_number}, {partner} played {partner_number}.</game>")
+
+
+def _cfg_with_steps():
     from src.core.config import GameCfg
+    return GameCfg(history_prompt=_STEP_TMPL)
+
+
+def test_history_shows_both_offsets_of_that_round():
     m = Memory()
-    e = _entry()
-    m.add(MemoryEntry(**{**e.__dict__, "my_k": 3, "partner_k": 2}))
-    cfg = GameCfg(history_prompt="<game>Round {round} with {partner}: your k {k}, its k {partner_k}.</game>")
-    assert m.render(None, cfg)[0].content == "<game>Round 1 with A2: your k 3, its k 2.</game>"
+    m.add(MemoryEntry(round=1, my_id="A1", partner_id="A2", transcript=[],
+                      my_number=5, my_rationale="", partner_number=12, outcome="CD",
+                      payoff=0.0, partner_payoff=5.0, my_offset=3, partner_offset=7))
+    out = m.fragments(None, _cfg_with_steps())["recent_rounds"]
+    assert "Your step number was 3; A2's was 7." in out
+    # With the steps, the past round is legible: 5 agreed, 5 + 7 = 12 played by A2.
+    assert "You played 5, A2 played 12." in out
+
+
+def test_pre_feature_round_drops_the_step_line_entirely():
+    """A round recorded before offsets existed must not render 'was ; 's was .'"""
+    m = Memory()
+    m.add(MemoryEntry(round=1, my_id="A1", partner_id="A2", transcript=[],
+                      my_number=5, my_rationale="", partner_number=6, outcome="CD",
+                      payoff=0.0, partner_payoff=5.0))          # offsets default to None
+    out = m.fragments(None, _cfg_with_steps())["recent_rounds"]
+    assert "step number" not in out
+    assert "{my_step}" not in out and "{partner_step}" not in out
+    assert "You played 5, A2 played 6." in out                  # the rest survives
+
+
+def test_half_known_offsets_also_drop_the_line():
+    m = Memory()
+    m.add(MemoryEntry(round=1, my_id="A1", partner_id="A2", transcript=[],
+                      my_number=5, my_rationale="", partner_number=6, outcome="CD",
+                      payoff=0.0, partner_payoff=5.0, my_offset=3))   # partner's missing
+    assert "step number" not in m.fragments(None, _cfg_with_steps())["recent_rounds"]

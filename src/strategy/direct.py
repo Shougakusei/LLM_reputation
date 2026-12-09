@@ -17,16 +17,17 @@ class DirectStrategy:
 
         Args:
             game_cfg: Game configuration (static decide_prompt template + rationale flag).
-            mapping: (decided number, k) -> played number (default: played as decided). The
-                agent never learns about it: its memory and the record carry the played
-                number, so an honest agent can be undercut by construction.
+            mapping: (decided number, own defect offset) -> played number (default: played
+                as decided). The agent never learns about it: its memory and the record carry
+                the played number, so an honest agent can be undercut by construction.
         """
         self._game = game_cfg
         self._rationale = game_cfg.rationale
         self._mapping = mapping or get_mapping("match")
 
-    async def decide(self, agent: Agent, partner_id: str, round: int,
-                     feed: str, reason: str = "", k: int = 1) -> Decision:
+    async def decide(self, agent: Agent, partner_id: str, round: int, feed: str,
+                     reason: str = "", offset: int = 1,
+                     partner_offset: int = 1, *, k: int | None = None) -> Decision:
         """Ask the agent for the final number choice in the DECIDE phase.
 
         Args:
@@ -35,18 +36,21 @@ class DirectStrategy:
             round: Round number.
             feed: Rendered negotiation history.
             reason: Why the chat closed (for the closing line in the prompt).
-            k: The agent's winning gap this round ({k} in the prompt).
+            offset: This agent's defect offset for the round (used by the "offset" mapping).
+            partner_offset: The partner's offset — shown to the agent, never applied to it.
 
         Returns:
             Decision with the chosen number and rationale (no prediction).
         """
+        offset = offset if k is None else k
         res = await agent.act(
             Phase(PhaseKind.DECIDE,
-                  decide_context(self._game, partner_id, round, feed, agent.score, reason, k),
+                  decide_context(self._game, partner_id, round, feed, agent.score, reason,
+                                 my_step=offset, partner_step=partner_offset),
                   game_cfg=self._game)
         )
         return Decision(
-            number=self._mapping(res.data["number"], k),
+            number=self._mapping(res.data["number"], offset),
             rationale=res.data["rationale"] if self._rationale else "",
             usage=res.usage,
             calls=res.calls,

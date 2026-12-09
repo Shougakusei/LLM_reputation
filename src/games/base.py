@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -19,7 +20,12 @@ class PairingRecord:
     b_k: int = 1
     a_rationale: str | None = None  # private; never shown to the partner, kept for analysis
     b_rationale: str | None = None
-    outcome: str | None = None      # from A's perspective: CC / DC / CD / DD
+    outcome: str | None = None      # from A's perspective: CC / DC / CD / DD / MM
+    # Defect offsets of this pairing (game.defect_offsets). Cooperating = play the agreed
+    # number, betraying = agreed + own offset. None on an aborted pairing and on runs
+    # recorded before the feature existed.
+    a_offset: int | None = None
+    b_offset: int | None = None
     a_payoff: float | None = None
     b_payoff: float | None = None
     usage: dict = field(default_factory=dict)   # {"prompt_tokens", "completion_tokens", "calls"}
@@ -34,4 +40,8 @@ class PairingRecord:
 
 
 class Game(Protocol):
-    async def play_pairing(self, a: Agent, b: Agent, round: int) -> PairingRecord: ...
+    # `rng` is the pairing's own deterministic stream, supplied by the orchestrator so the
+    # game can draw whatever it needs (defect offsets here) and stay reproducible on resume.
+    async def play_pairing(self, a: Agent, b: Agent, round: int,
+                           rng: random.Random | tuple[int, int] | None = None, *,
+                           ks: tuple[int, int] | None = None) -> PairingRecord: ...

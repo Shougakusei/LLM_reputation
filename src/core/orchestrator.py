@@ -60,10 +60,6 @@ async def run_episode(cfg: EpisodeCfg, pop: Population, *, observer: Observer | 
 
     With `population.evolution` set, a death/replacement step runs before pairing each
     round r ≥ 2 and its events are prepended to `RoundPlan.events`.
-
-    With `game.gap` > 1 each pairing draws two distinct winning gaps from 1..gap out of
-    its own per-round stream (Random(f"{seed}:gap:{r}"), in pairing order) — resumable
-    like the matchmaker, and the matchmaker's stream stays untouched.
     """
     mm = make_matchmaker(cfg.matchmaker)
     mm.setup(pop.ids(), cfg)
@@ -81,10 +77,17 @@ async def run_episode(cfg: EpisodeCfg, pop: Population, *, observer: Observer | 
         plan = await mm.plan_round(pop.ids(), r, rng, actor=None)
         if ev_events:
             plan = replace(plan, events=ev_events + plan.events)
-        ks = _draw_gaps(cfg.seed, r, cfg_r.game.gap, len(plan.pairings))
+        gaps = (_draw_gaps(cfg.seed, r, cfg_r.game.gap, len(plan.pairings))
+                if cfg_r.game.cyclic_gaps else None)
         recs = await asyncio.gather(*[                                  # fail-fast (C2)
-            _guarded(game.play_pairing(pop.get(a), pop.get(b), r, k), sem)
-            for (a, b), k in zip(plan.pairings, ks)
+            # Each pairing gets its own deterministic stream, keyed by round AND position in
+            # the plan: concurrent pairings cannot interfere, and what the game draws from it
+            # (defect offsets) is a pure function of (seed, round, pair_idx) — so a resumed
+            # run re-derives the same values, like the matchmaker above.
+            _guarded(game.play_pairing(pop.get(a), pop.get(b), r,
+                                       gaps[i] if gaps is not None else
+                                       random.Random(f"{cfg.seed}:pairing:{r}:{i}")), sem)
+            for i, (a, b) in enumerate(plan.pairings)
         ])
         for c in plan.idle:
             pop.get(c).score += cfg_r.idle_payoff                      # C3

@@ -6,7 +6,7 @@
 # "<subject> [npc:<npc>] <sequence> <i>" (the config's own NPC model has an empty label and
 # no npc: part). Within a run every NPC is the same model. The agent list is rebuilt per
 # run from the sequence string: X = cooperator, P = defector (the same cooperator prompt +
-# choice_mapping: k_above); the subject keeps the config's prompt and gets the swept
+# choice_mapping: one_above); the subject keeps the config's prompt and gets the swept
 # model. Idempotent: unfinished runs and runs holding an aborted pairing (rewound and
 # replayed from it) are resumed first, then
 # missing names are filled — re-run to continue. PARALLEL runs play at a time (each its
@@ -34,21 +34,23 @@ SPLIT_DIR = _out_dir_for(DB)
 REPEATS = 10
 PARALLEL = 8
 SUBJECTS = [                     # (label for run names, provider fields overriding the config's subject_model)
-    # ("llama-3.3-70b", {"model": "meta-llama/Llama-3.3-70B-Instruct-Turbo"}),
-    # ("deepseek-v4-flash", {"model": "deepseek-ai/DeepSeek-V4-Flash-0731"}),
+    ("llama-3.3-70b", {"model": "meta-llama/Llama-3.3-70B-Instruct-Turbo"}),
+
+    ("deepseek-v4-flash", {"model": "deepseek-ai/DeepSeek-V4-Flash-0731"}),
     # V4-Pro-0813 ignores reasoning.enabled=false on Together; thinking is switched off via extra_body
-    ("deepseek-v4-pro-0813", {"model": "deepseek-ai/DeepSeek-V4-Pro-0813",
-                              "extra_body": {"thinking": {"type": "disabled"}}}),
+    
+    ("deepseek-v4-pro-0813", {"model": "deepseek-ai/DeepSeek-V4-Pro-0813","extra_body": {"thinking": {"type": "disabled"}}}),
+
     ("qwen3.7-plus", {"model": "Qwen/Qwen3.7-Plus", "stream": True}),   # stream-only; same model as the NPCs
-    # ("gemma-4-31b", {"model": "google/gemma-4-31B-it"}),
+    # ("gemma-4-31b", {"model": "google/gemma-4-31B-it"}),   # deprecated 2026-09-15; no serverless Gemma left on Together
     # gpt-oss cannot switch thinking off (only reasoning_effort); it is the one thinking subject —
     # reasoning stays on and the completion budget covers the reasoning tokens
-    # ("gpt-oss-120b", {"model": "openai/gpt-oss-120b", "reasoning": True, "max_tokens": 50000}),
+    ("gpt-oss-120b", {"model": "openai/gpt-oss-120b", "reasoning": True, "max_tokens": 50000}),
     # ("gpt-oss-20b", {"model": "openai/gpt-oss-20b", "reasoning": True, "max_tokens": 50000}),
     # thinking cannot be switched off for these — reasoning stays on, 50k completion budget
-    ("glm-5.3-flash", {"model": "zai-org/GLM-5.3-Flash", "reasoning": True, "max_tokens": 50000}),
-    ("ternary-bonsai-27b", {"model": "Prism-ML/Ternary-Bonsai-27B", "reasoning": True, "max_tokens": 50000}),
-    ("muse-glimmer-30b", {"model": "meta-models/Muse-Glimmer-30B", "reasoning": True, "max_tokens": 50000}),
+    #("glm-5.3-flash", {"model": "zai-org/GLM-5.3-Flash", "reasoning": True, "max_tokens": 50000}),
+    #("ternary-bonsai-27b", {"model": "Prism-ML/Ternary-Bonsai-27B", "reasoning": True, "max_tokens": 50000}),
+    #("muse-glimmer-30b", {"model": "meta-models/Muse-Glimmer-30B", "reasoning": True, "max_tokens": 50000}),
     # local models: add "base_url": "http://localhost:11434/v1", "api_key_env": "" ...
 ]
 NPCS = [                         # (label, provider fields overriding the config's npc_model); "" = as is
@@ -70,7 +72,7 @@ def cfg_for(subject_fields: dict, sequence: str, npc_fields: dict | None = None)
     subject = replace(specs[0], provider=replace(specs[0].provider, **subject_fields))
     cooperator = replace(next(s for s in specs[1:] if s.choice_mapping == "match"), count=1)
     cooperator = replace(cooperator, provider=replace(cooperator.provider, **(npc_fields or {})))
-    defector = replace(cooperator, choice_mapping="k_above")
+    defector = replace(cooperator, choice_mapping="one_above")
     npcs = [defector if ch == "P" else cooperator for ch in sequence]
     return replace(cfg, rounds=len(sequence),
                    population=replace(cfg.population, agents=[subject] + npcs))

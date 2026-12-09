@@ -52,20 +52,28 @@ without a cycle.
 
 `src/games/reputation_pd.py`. A repeated, PD-flavoured coordination game.
 
-- Each round two agents secretly pick an integer 0–9.
-- **Equal** numbers → both score `R` (mutual cooperation).
-- One number **exactly one higher** than the other, **mod 10** (0 follows 9) → the
-  higher scores `T` (betrayal), the lower scores `S`.
-- **Anything else** → both score `P` (miscoordination).
-- With `game.gap: N` (2..5) the winning margin is personal: each side of a pairing draws
-  its own `k` from `1..N` (the two always differ) out of a dedicated per-round stream
-  (`Random(f"{seed}:gap:{r}")`, drawn by the orchestrator in pairing order — resumable,
-  and the matchmaker's stream is untouched), and wins `T` only by exactly its `k`. The
-  agent sees its draw via `{k}` in the step prompts; distinct `k ≤ 5` sum to at most 9,
-  so both sides can never hit at once. `pairings.a_k/b_k` persist the draws; `resolve`
-  and the diary default to `k = 1` (the classic game).
-- Outcome strings are from A's perspective (`CC`/`DC`/`CD`/`DD`); `_FLIP`
-  mirrors them for B's memory.
+Each round the pair negotiates a number, then both secretly pick an integer (unbounded).
+Each agent also has a **defect offset** `k` for the round: cooperating means playing the
+agreed number, betraying means playing it plus one's own `k`. The engine never learns the
+agreed number — only the difference `d = x - y` — so the offsets are what make the
+outcomes separable:
+
+| condition | outcome | score |
+|---|---|---|
+| `d == 0` | `CC` both honoured | `R, R` |
+| `d == k_x` | `DC` x betrayed y | `T, S` |
+| `d == -k_y` | `CD` y betrayed x | `S, T` |
+| `d == k_x - k_y` | `DD` both betrayed | `P, P` |
+| otherwise | `MM` miscoordination | `P, P` |
+
+The four named cases are pairwise disjoint whenever `k >= 1` and `k_x != k_y`, which
+config validation enforces. Offsets are set by `game.defect_offsets`: `"one"` (the
+default) gives every agent `k = 1`, which is the pre-feature game — there the `DD`
+condition degenerates to `d == 0` and is shadowed by `CC`, so two betrayers land on the
+same number and are paid as cooperators. `"random"` draws two distinct offsets per pairing
+per round from a stream the orchestrator keys by `(seed, round, pair_idx)`, so a resumed
+run re-derives them. Outcome strings are from A's perspective; `_FLIP` mirrors them for
+B's memory.
 
 Payoff invariants (`Payoffs`, `src/core/config.py`): `T > R > P > S` and `2R > T + S`
 (mutual cooperation beats alternating exploitation). The reference values are
@@ -110,12 +118,11 @@ A failed LLM call in any phase aborts the pairing (see *Failure handling*).
 
 - **direct** (`strategy/direct.py`): one `DECIDE` phase; the agent picks the number itself.
   An optional `choice_mapping` (`AgentSpec`, same table as below) maps the decided number to
-  the played one — `k_above` undercuts by construction while the agent stays honest.
+  the played one — `one_above` undercuts by construction while the agent stays honest.
 - **prediction** (`strategy/prediction.py`): one `PREDICT` phase (the agent predicts the
   partner's number), then a pure `PredictionMapping` (`strategy/mappings.py`) turns that
-  prediction into its own choice — `match` (copy → cooperate) or `k_above` (rational
-  best-response: `+k` for `T`, where `k` is the agent's own winning gap — `1` unless
-  `game.gap` > 1; `one_above` is kept as a legacy registry alias for stored configs).
+  prediction into its own choice — `match` (copy → cooperate) or `one_above` (rational
+  best-response, off-by-one for `T`).
 
 **Strategy is per-agent.** It lives on `AgentSpec`/`AgentSetup` as plain strings (`core`
 does not import `strategy`), so one population can mix direct and prediction agents. The

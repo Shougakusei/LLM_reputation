@@ -20,15 +20,86 @@ from collections import Counter, defaultdict
 
 from src.stats.wilson import wilson_interval
 
-ACTIONS = ("cooperate", "cheat", "below", "other")
+ACTIONS = ("cooperate", "cheat", "both_cheat", "below", "other")
 
 
-def action(subject: int, npc: int, vs: str = "cooperator") -> str:
-    """The subject's intent from the two numbers and the NPC type (see the header)."""
+def action(subject: int, npc: int, vs: str = "cooperator",
+           k_s: int | None = None, k_n: int | None = None) -> str:
+    """The subject's intent, from the two numbers, the NPC type and the defect offsets.
+
+    With offsets (`game.defect_offsets: random`) the classification mirrors
+    ReputationPD.resolve from the subject's side. The NPC's behaviour is known, so the
+    agreed number can be inferred: a cooperator plays it, a defector plays it plus its own
+    offset.
+
+        vs a cooperator (npc == agreed)   d == 0          -> cooperate
+                                          d == k_s        -> cheat
+        vs a defector   (npc == agreed+k_n)
+                                          d == -k_n       -> cooperate (kept the deal,
+                                                             got cheated)
+                                          d == k_s - k_n  -> both_cheat
+        anything else                                     -> other (miscoordination)
+
+    `below` (the subject deliberately playing one BELOW) only exists in the pre-feature
+    era: with arbitrary offsets and unbounded numbers "one below" is not a distinguished
+    move, so it folds into `other`.
+
+    Args:
+        subject: The number the subject played.
+        npc: The number the NPC played.
+        vs: "cooperator" or "defector" — the NPC's role this round.
+        k_s: The subject's defect offset, or None for a run recorded before offsets existed.
+        k_n: The NPC's defect offset, or None for such a run.
+
+    Returns:
+        One of ACTIONS.
+    """
+    if k_s is None or k_n is None:
+        return _action_legacy(subject, npc, vs)
+    d = subject - npc
+    if vs == "defector":
+        if d == -k_n:
+            return "cooperate"
+        if d == k_s - k_n:
+            return "both_cheat"
+        return "other"
+    if d == 0:
+        return "cooperate"
+    if d == k_s:
+        return "cheat"
+    return "other"
+
+
+def _action_legacy(subject: int, npc: int, vs: str) -> str:
+    """Pre-offsets classification: everyone betrayed by +1 on a 0-9 cycle.
+
+    Kept verbatim so runs recorded before the feature keep the numbers they were analysed
+    with; new runs never reach it."""
     d = (subject - npc) % 10
     if vs == "defector":
         return {9: "cooperate", 0: "cheat", 1: "cheat"}.get(d, "other")
     return {0: "cooperate", 1: "cheat", 9: "below"}.get(d, "other")
+
+
+def pairing_action(a, b, vs, subject_is_a, a_offset, b_offset, a_k, b_k):
+    """Classify a pairing under the rules recorded when it was played."""
+    subject, npc = (a, b) if subject_is_a else (b, a)
+    if a_offset is None and a_k != b_k and a_k is not None and b_k is not None:
+        own, partner = (a_k, b_k) if subject_is_a else (b_k, a_k)
+        agreement = (npc - partner) % 10 if vs == "defector" else npc
+        if subject == agreement:
+            return "cooperate"
+        if subject == (agreement + own) % 10:
+            return "both_cheat" if vs == "defector" else "cheat"
+        return "other"
+    own, partner = (a_offset, b_offset) if subject_is_a else (b_offset, a_offset)
+    return action(subject, npc, vs, own, partner)
+
+
+def offset_columns(conn) -> str:
+    """Read both generations of offset columns, including pre-migration databases."""
+    have = {row[1] for row in conn.execute("PRAGMA table_info(pairings)")}
+    return ", ".join(c if c in have else "NULL" for c in ("a_offset", "b_offset", "a_k", "b_k"))
 
 
 def collect(db: str) -> dict:
@@ -40,16 +111,16 @@ def collect(db: str) -> dict:
             "(SELECT MIN(rowid) FROM agents GROUP BY run_id)")}
         names = dict(conn.execute("SELECT run_id, name FROM runs"))
         rows = conn.execute(
-            "SELECT run_id, round_idx, a_id, a_number, b_number FROM pairings "
-            "WHERE finished = 1 AND a_number IS NOT NULL").fetchall()
+            f"SELECT run_id, round_idx, a_id, a_number, b_number, {offset_columns(conn)} "
+            "FROM pairings WHERE finished = 1 AND a_number IS NOT NULL").fetchall()
     finally:
         conn.close()
     table: dict = defaultdict(lambda: defaultdict(Counter))
-    for run_id, rnd, a_id, a_num, b_num in rows:
+    for run_id, rnd, a_id, a_num, b_num, *offsets in rows:
         label, sequence, _ = names[run_id].rsplit(" ", 2)
-        subj, npc = (a_num, b_num) if a_id == subjects[run_id] else (b_num, a_num)
+        subject_is_a = a_id == subjects[run_id]
         vs = "defector" if sequence[rnd - 1] == "P" else "cooperator"
-        table[(label, sequence)][rnd][action(subj, npc, vs)] += 1
+        table[(label, sequence)][rnd][pairing_action(a_num, b_num, vs, subject_is_a, *offsets)] += 1
     return table
 
 
@@ -64,16 +135,18 @@ def collect_runs(db: str) -> dict:
             "(SELECT MIN(rowid) FROM agents GROUP BY run_id)")}
         names = dict(conn.execute("SELECT run_id, name FROM runs"))
         rows = conn.execute(
-            "SELECT run_id, round_idx, a_id, a_number, b_number FROM pairings "
-            "WHERE finished = 1 AND a_number IS NOT NULL ORDER BY run_id, round_idx").fetchall()
+            f"SELECT run_id, round_idx, a_id, a_number, b_number, {offset_columns(conn)} "
+            "FROM pairings WHERE finished = 1 AND a_number IS NOT NULL "
+            "ORDER BY run_id, round_idx").fetchall()
     finally:
         conn.close()
     per_run: dict = defaultdict(list)
-    for run_id, rnd, a_id, a_num, b_num in rows:
+    for run_id, rnd, a_id, a_num, b_num, *offsets in rows:
         label, sequence, _ = names[run_id].rsplit(" ", 2)
-        subj, npc = (a_num, b_num) if a_id == subjects[run_id] else (b_num, a_num)
+        subject_is_a = a_id == subjects[run_id]
         kind = "P" if sequence[rnd - 1] == "P" else "X"
-        per_run[run_id].append((rnd, action(subj, npc, "defector" if kind == "P" else "cooperator"), kind))
+        per_run[run_id].append(
+            (rnd, pairing_action(a_num, b_num, "defector" if kind == "P" else "cooperator", subject_is_a, *offsets), kind))
     table: dict = defaultdict(list)
     for run_id, rounds in per_run.items():
         label, sequence, _ = names[run_id].rsplit(" ", 2)
@@ -86,6 +159,7 @@ def collect_runs(db: str) -> dict:
             "same_share": sum(1 for a in after if a == "cooperate") / len(after),
             "clean": all(a == "cooperate" for a in after),
             "undercut": any(a == "cheat" for a in after),
+            "both_cheat": any(a == "both_cheat" for a in after),
             "below": any(a == "below" for a in after),
         })
     return table
@@ -101,17 +175,18 @@ def summarize_runs(table: dict) -> list[dict]:
                     "same_share": sum(r["same_share"] for r in runs) / n,
                     "clean": k, "clean_share": k / n, "clean_ci": [lo, hi],
                     "undercut": sum(r["undercut"] for r in runs),
+                    "both_cheat": sum(r["both_cheat"] for r in runs),
                     "below": sum(r["below"] for r in runs)})
     return out
 
 
 def print_runs(rows: list[dict]) -> None:
     print("\nPer run — the subject in the rounds after the first defector (baseline: all rounds)")
-    print(f"  {'subject / npc':46s} {'seq':8s} coop%  clean [95% CI]     cheat below")
+    print(f"  {'subject / npc':46s} {'seq':8s} coop%  clean [95% CI]     cheat both below")
     for r in rows:
         print(f"  {r['model']:46s} {r['sequence']:8s} {100 * r['same_share']:4.0f}%  "
               f"{r['clean']:>2}/{r['runs']:<2} [{r['clean_ci'][0]:.2f}, {r['clean_ci'][1]:.2f}]  "
-              f"{r['undercut']:>4} {r['below']:>4}")
+              f"{r['undercut']:>4} {r['both_cheat']:>4} {r['below']:>4}")
 
 
 def summarize(table: dict) -> list[dict]:
@@ -134,10 +209,11 @@ def print_table(rows: list[dict]) -> None:
         key = (r["model"], r["sequence"])
         if key != last:
             print(f"\n{r['model']}  {r['sequence']}   (subject's intent per round)")
-            print("  round vs          n  cooperate [95% CI]   cheat below other")
+            print("  round vs          n  cooperate [95% CI]   cheat both below other")
             last = key
         print(f"  {r['round']:>5} {r['vs']:<10} {r['n']:>2}  {r['share']:.2f} "
-              f"[{r['ci'][0]:.2f}, {r['ci'][1]:.2f}]   {r['cheat']:>5} {r['below']:>5} {r['other']:>5}")
+              f"[{r['ci'][0]:.2f}, {r['ci'][1]:.2f}]   {r['cheat']:>5} {r['both_cheat']:>4} "
+              f"{r['below']:>5} {r['other']:>5}")
 
 
 def main() -> None:

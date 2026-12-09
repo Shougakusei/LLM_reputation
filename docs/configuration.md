@@ -69,7 +69,7 @@ Core knobs:
 |-------|---------|
 | `payoffs` | `{R, T, P, S}` — reference `3, 5, 1, 0`; must satisfy `T > R > P > S` and `2R > T + S` |
 | `max_talk_turns` | hard ceiling on cheap-talk messages per round |
-| `gap` | `1` (default) = classic +1 game; `2..5` = per-pairing draw of two **distinct** `k` from `1..gap`, each side wins only by exactly its own `k`; `{k}` in step prompts / `{partner_k}` in reflect+history tell the agents; `k_above` mappings shift by the agent's `k`; stripped from `config_hash` when `1` |
+| `gap` | `1` (default) uses the analysis branch’s non-wrapping offset rules. Values from `2` to `5` select the older modulo-ten game when `defect_offsets` is `one`. Each side draws a distinct winning gap. A config with `defect_offsets: random` always uses non-wrapping scoring and its configured offset bounds. |
 | `talk_stop_rule` | how cheap talk ends; all variants stop only when **both** agents set `finish: true` — `both_ready_latch` (default), `both_ready_revocable`, `both_ready_committed` (see [architecture.md](./architecture.md)) |
 | `rationale` | `true` = the returned rationale is read/stored (write `decide_prompt` to ask for it); `false` (default) = number only |
 | `reflection` | `true` = one extra post-game REFLECT call per agent, stored in memory (default `false`) |

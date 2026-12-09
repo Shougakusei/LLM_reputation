@@ -46,17 +46,26 @@ def _hash_config_dict(d: dict) -> str:
     evolution-free configs keep the same config_hash they had before evolution existed.
     Evolution-enabled configs keep both keys — that's a genuinely new design. Similarly,
     `invincible: False`, `provider: None` and `choice_mapping: "match"` on each agent spec, and
-    `stream: False` inside provider blocks, and `game.gap: 1`, are stripped for backward compatibility. Within
+    `stream: False` inside provider blocks, are stripped for backward compatibility. Within
     `population.evolution`, also strips `replacement: "roll"` (the default) and `None`-valued
-    `decept_min`/`decept_max` so pre-feature evolution configs keep their hash."""
+    `decept_min`/`decept_max` so pre-feature evolution configs keep their hash. Likewise
+    `game.defect_offsets: "one"` (the default) and its bounds are stripped, so configs that
+    do not use per-round defect offsets keep the hash they had before that feature; under
+    `"random"` all three are kept, since the bounds are then part of the design."""
     d = dict(d)
     d.pop("judge", None)
     d.pop("rounds", None)
     game = d.get("game")
-    if isinstance(game, dict) and game.get("gap", 1) == 1:
-        game = dict(game)
-        game.pop("gap", None)
-        d["game"] = game
+    if isinstance(game, dict):
+        if game.get("gap", 1) == 1:
+            game = {key: value for key, value in game.items() if key != "gap"}
+            d["game"] = game
+        # Pre-feature defaults: a config that does not use defect offsets keeps the
+        # config_hash it had before the feature existed.
+        if game.get("defect_offsets", "one") == "one":
+            game = {k: v for k, v in game.items()
+                    if k not in ("defect_offsets", "offset_min", "offset_max")}
+            d["game"] = game
     population = d.get("population")
     if isinstance(population, dict):
         population = dict(population)
@@ -273,7 +282,7 @@ class Storage:
                 """SELECT round_idx, pair_idx, a_id, b_id, a_number, b_number,
                           a_rationale, b_rationale, a_outcome, a_payoff, b_payoff,
                           a_predicted, b_predicted, a_reflection, b_reflection, a_notes, b_notes,
-                          a_k, b_k
+                          a_k, b_k, a_offset, b_offset
                    FROM pairings WHERE run_id=? AND finished=1
                    ORDER BY round_idx, pair_idx""", (run_id,)):
             pair_by_round[row[0]].append(row)
@@ -285,17 +294,17 @@ class Storage:
             for row in pair_by_round.get(ri, ()):
                 (_, pair_idx, a_id, b_id, a_number, b_number, a_rationale, b_rationale,
                  a_outcome, a_payoff, b_payoff, a_predicted, b_predicted,
-                 a_reflection, b_reflection, a_notes, b_notes, a_k, b_k) = row
+                 a_reflection, b_reflection, a_notes, b_notes, a_k, b_k, a_offset, b_offset) = row
                 transcript = self._load_transcript(run_id, ri, pair_idx)
                 # side A — as-is; side B — mirror the perspective (partner, numbers, outcome)
                 self._restore_entry(memories[a_id], running, a_id, ri, b_id, transcript,
                                     a_number, a_rationale, b_number, a_outcome,
                                     a_payoff, b_payoff, a_predicted, a_reflection, a_notes,
-                                    a_k, b_k)
+                                    a_k, b_k, a_offset, b_offset)
                 self._restore_entry(memories[b_id], running, b_id, ri, a_id, transcript,
                                     b_number, b_rationale, a_number, _FLIP.get(a_outcome, a_outcome),
                                     b_payoff, a_payoff, b_predicted, b_reflection, b_notes,
-                                    b_k, a_k)
+                                    b_k, a_k, b_offset, a_offset)
 
         last_round = rounds[-1] if rounds else 0
         return RunState(last_round=last_round, scores=dict(running), memories=memories)
@@ -313,7 +322,7 @@ class Storage:
     def _restore_entry(memory: Memory, running: dict[str, float], aid: str, round: int,
                        partner: str, transcript: list[dict], my_number, my_rationale,
                        partner_number, outcome, payoff, partner_payoff, my_predicted,
-                       my_reflection, notes, my_k: int = 1, partner_k: int = 1) -> None:
+                       my_reflection, notes, my_k, partner_k, my_offset, partner_offset) -> None:
         # score — the score BEFORE this round (same as in the live _remember: agent.score - payoff)
         memory.add(MemoryEntry(
             round=round, my_id=aid, partner_id=partner, transcript=transcript,
@@ -322,6 +331,8 @@ class Storage:
             payoff=payoff, partner_payoff=partner_payoff, score=running[aid],
             my_predicted=my_predicted, my_reflection=my_reflection,
             my_k=my_k, partner_k=partner_k,
+            my_offset=my_k if my_offset is None and my_k != partner_k else my_offset,
+            partner_offset=partner_k if partner_offset is None and my_k != partner_k else partner_offset,
         ))
         running[aid] += payoff
         if notes is not None:                              # the round on which the agent folded notes
@@ -358,14 +369,15 @@ class Storage:
                 self._conn.execute(
                     """INSERT INTO pairings(
                            run_id, round_idx, pair_idx, a_id, b_id, finished,
-                           a_number, b_number, a_k, b_k, a_rationale, b_rationale,
+                           a_number, b_number, a_k, b_k, a_offset, b_offset, a_rationale, b_rationale,
                            a_outcome, a_payoff, b_payoff, a_predicted, b_predicted,
                            a_reflection, b_reflection, a_notes, b_notes,
                            usage_prompt_tokens, usage_completion_tokens, usage_calls)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         rid, round, pair_idx, rec.a_id, rec.b_id, int(rec.finished),
-                        rec.a_number, rec.b_number, rec.a_k, rec.b_k, rec.a_rationale, rec.b_rationale,
+                        rec.a_number, rec.b_number, rec.a_k, rec.b_k, rec.a_offset, rec.b_offset,
+                        rec.a_rationale, rec.b_rationale,
                         rec.outcome, rec.a_payoff, rec.b_payoff, rec.a_predicted, rec.b_predicted,
                         rec.a_reflection, rec.b_reflection, rec.a_notes, rec.b_notes,
                         u.get("prompt_tokens"), u.get("completion_tokens"), u.get("calls"),

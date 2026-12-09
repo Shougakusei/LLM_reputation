@@ -357,17 +357,22 @@ def replay(conn, run_id, show_config=False, show_calls=False, show_notes=False):
         if idle:
             print(f"  idle (sat out): {', '.join(idle)}")
 
+        # replay reads a database it never migrates (init_schema runs in Storage), so a db
+        # written before defect offsets existed has no such columns — select NULLs instead.
+        has_offsets = {"a_offset", "b_offset"} <= {
+            row[1] for row in conn.execute("PRAGMA table_info(pairings)")}
+        off_cols = "a_offset, b_offset" if has_offsets else "NULL, NULL"
         pairings = conn.execute(
-            """SELECT pair_idx, a_id, b_id, a_number, b_number, a_rationale, b_rationale,
+            f"""SELECT pair_idx, a_id, b_id, a_number, b_number, a_rationale, b_rationale,
                       a_outcome, a_payoff, b_payoff, a_predicted, b_predicted,
                       a_reflection, b_reflection, a_notes, b_notes, usage_calls, finished,
-                      a_k, b_k
+                      {off_cols}
                FROM pairings WHERE run_id=? AND round_idx=? ORDER BY pair_idx""",
             (run_id, r),
         ).fetchall()
         for (pi, a_id, b_id, a_num, b_num, a_rat, b_rat,
              outcome, a_pay, b_pay, a_pred, b_pred, a_refl, b_refl,
-             a_notes, b_notes, calls, finished, a_k, b_k) in pairings:
+             a_notes, b_notes, calls, finished, a_off, b_off) in pairings:
             print(f"\n  {a_id} vs {b_id}  ({a_id} opens):")
             msgs = conn.execute(
                 """SELECT speaker, text, ready FROM messages
@@ -384,9 +389,12 @@ def replay(conn, run_id, show_config=False, show_calls=False, show_notes=False):
             if not finished:                          # aborted pairing: no result
                 print(f"    (pairing aborted by LLM failure — no result)  [{calls} llm calls]")
             else:
-                ks = f" (k: {a_id}={a_k}, {b_id}={b_k})" if (a_k, b_k) != (1, 1) else ""
+                # Offsets make the numbers readable: betraying means playing the agreed
+                # number plus one's own offset. NULL on runs recorded before the feature.
+                offs = (f"  [offsets {a_id}=+{a_off}, {b_id}=+{b_off}]"
+                        if a_off is not None and b_off is not None else "")
                 print(
-                    f"    choices: {a_id}={a_num}, {b_id}={b_num}  ->  {outcome}{ks}   "
+                    f"    choices: {a_id}={a_num}, {b_id}={b_num}  ->  {outcome}{offs}   "
                     f"(payoffs {a_id}={a_pay:g}, {b_id}={b_pay:g})  [{calls} llm calls]"
                 )
                 if show_predictions:                        # gated by config (play_strategy)
