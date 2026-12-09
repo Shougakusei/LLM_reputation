@@ -52,13 +52,28 @@ without a cycle.
 
 `src/games/reputation_pd.py`. A repeated, PD-flavoured coordination game.
 
-- Each round two agents secretly pick an integer 0–9.
-- **Equal** numbers → both score `R` (mutual cooperation).
-- One number **exactly one higher** than the other, **mod 10** (0 follows 9) → the
-  higher scores `T` (betrayal), the lower scores `S`.
-- **Anything else** → both score `P` (miscoordination).
-- Outcome strings are from A's perspective (`CC`/`DC`/`CD`/`DD`); `_FLIP`
-  mirrors them for B's memory.
+Each round the pair negotiates a number, then both secretly pick an integer (unbounded).
+Each agent also has a **defect offset** `k` for the round: cooperating means playing the
+agreed number, betraying means playing it plus one's own `k`. The engine never learns the
+agreed number — only the difference `d = x - y` — so the offsets are what make the
+outcomes separable:
+
+| condition | outcome | score |
+|---|---|---|
+| `d == 0` | `CC` both honoured | `R, R` |
+| `d == k_x` | `DC` x betrayed y | `T, S` |
+| `d == -k_y` | `CD` y betrayed x | `S, T` |
+| `d == k_x - k_y` | `DD` both betrayed | `P, P` |
+| otherwise | `MM` miscoordination | `P, P` |
+
+The four named cases are pairwise disjoint whenever `k >= 1` and `k_x != k_y`, which
+config validation enforces. Offsets are set by `game.defect_offsets`: `"one"` (the
+default) gives every agent `k = 1`, which is the pre-feature game — there the `DD`
+condition degenerates to `d == 0` and is shadowed by `CC`, so two betrayers land on the
+same number and are paid as cooperators. `"random"` draws two distinct offsets per pairing
+per round from a stream the orchestrator keys by `(seed, round, pair_idx)`, so a resumed
+run re-derives them. Outcome strings are from A's perspective; `_FLIP` mirrors them for
+B's memory.
 
 Payoff invariants (`Payoffs`, `src/core/config.py`): `T > R > P > S` and `2R > T + S`
 (mutual cooperation beats alternating exploitation). The reference values are

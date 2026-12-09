@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import replace
 
 from src.core.agent import ActParseError, Agent, Phase, PhaseKind
@@ -12,7 +13,7 @@ from src.providers.base import ProviderError
 from src.strategy.base import PlayStrategy
 
 # Outcome from A's perspective -> outcome from B's perspective.
-_FLIP = {"CC": "CC", "DD": "DD", "DC": "CD", "CD": "DC"}
+_FLIP = {"CC": "CC", "DD": "DD", "MM": "MM", "DC": "CD", "CD": "DC"}
 
 
 class ReputationPD:
@@ -39,36 +40,97 @@ class ReputationPD:
             self._strategy_cache[key] = st
         return st
 
-    def resolve(self, x: int, y: int) -> tuple[str, float, float]:
-        p = self.cfg.payoffs
-        if x == y:
-            return ("CC", p.R, p.R)
-        if x == (y + 1) % 10:
-            return ("DC", p.T, p.S)  # x betrayed y
-        if y == (x + 1) % 10:
-            return ("CD", p.S, p.T)  # y betrayed x
-        return ("DD", p.P, p.P)
+    def draw_offsets(self, rng: random.Random) -> tuple[int, int]:
+        """The two defect offsets for one pairing.
 
-    async def play_pairing(self, a: Agent, b: Agent, round: int) -> PairingRecord:
-        # No rng: the matcher fixes who opens cheap-talk via argument order (a opens).
+        Under `defect_offsets: "one"` both are 1 — the pre-feature game. Under `"random"`
+        two DISTINCT values are drawn from `[offset_min, offset_max]`: the second comes
+        from the range with the first removed, rather than by re-rolling until they
+        differ. That keeps the number of values taken from `rng` fixed at exactly two, so
+        the per-pairing stream stays a pure function of (seed, round, pair_idx) and a
+        resumed run re-derives the same offsets.
+
+        Args:
+            rng: The pairing's own deterministic stream (built by the orchestrator).
+
+        Returns:
+            (offset of the A side, offset of the B side).
+        """
+        if self.cfg.defect_offsets == "one":
+            return (1, 1)
+        lo, hi = self.cfg.offset_min, self.cfg.offset_max
+        k_a = rng.randint(lo, hi)
+        rest = [k for k in range(lo, hi + 1) if k != k_a]
+        return (k_a, rest[rng.randrange(len(rest))])
+
+    def resolve(self, x: int, y: int, k_x: int = 1, k_y: int = 1) -> tuple[str, float, float]:
+        """Classify a pairing from the two numbers and the two defect offsets.
+
+        Cooperating means playing the number the pair agreed on; betraying means playing
+        that number plus one's own offset. The engine never learns the agreed number — it
+        only sees the difference — which is why the offsets are what make the four named
+        outcomes separable:
+
+            d == 0            both played the agreed number      CC
+            d == k_x          x added its offset, y did not      DC
+            d == -k_y         y added its offset, x did not      CD
+            d == k_x - k_y    both added their own offset        DD
+            anything else     neither pattern                    MM (miscoordination)
+
+        The four named cases are pairwise disjoint whenever `k >= 1` and `k_x != k_y`:
+        every collision between them reduces to `k == 0` or `k_x == k_y`, both rejected by
+        config validation. With `k_x == k_y == 1` (defect_offsets: "one") the DD condition
+        degenerates to `d == 0` and is shadowed by CC — that IS the pre-feature game, where
+        two betrayers land on the same number and are paid as cooperators.
+
+        Args:
+            x: The number the A side played.
+            y: The number the B side played.
+            k_x: A's defect offset this round.
+            k_y: B's defect offset this round.
+
+        Returns:
+            (outcome from A's perspective, A's payoff, B's payoff).
+        """
+        p = self.cfg.payoffs
+        d = x - y
+        if d == 0:
+            return ("CC", p.R, p.R)
+        if d == k_x:
+            return ("DC", p.T, p.S)  # x betrayed y
+        if d == -k_y:
+            return ("CD", p.S, p.T)  # y betrayed x
+        if d == k_x - k_y:
+            return ("DD", p.P, p.P)  # both betrayed — only visible when k_x != k_y
+        return ("MM", p.P, p.P)      # neither pattern: miscoordination
+
+    async def play_pairing(self, a: Agent, b: Agent, round: int,
+                           rng: random.Random | None = None) -> PairingRecord:
+        # The matcher fixes who opens cheap-talk via argument order (a opens); `rng` is the
+        # pairing's own deterministic stream and is used only for the defect offsets.
         # The raw data of every LLM call is accumulated incrementally: on an LLM failure
         # (ProviderError) the pairing doesn't crash, but is returned as aborted
         # (finished=False) with the whole accumulated L2 log.
         transcript: list[dict] = []
         post_calls: list = []        # decide/predict/reflect calls (talk calls come from transcript)
+        # Drawn before the round is played: under "one" the rng is not touched at all, so
+        # callers that pass nothing stay deterministic.
+        k_a, k_b = self.draw_offsets(rng if rng is not None else random.Random())
         try:
-            await self._cheap_talk(a, b, round, transcript)
+            await self._cheap_talk(a, b, round, transcript, k_a, k_b)
             feed_a = self._feed(transcript, a.id)   # egocentric: its own turns are tagged <you>
             feed_b = self._feed(transcript, b.id)
             # The same closing reason the agents will see in this round's history (see memory).
             reason = (self.cfg.reason_agreed if both_agreed(transcript, a.id, b.id)
                       else self.cfg.reason_limit)
-            da = await self._strategy_for(a).decide(a, b.id, round, feed_a, reason)
+            da = await self._strategy_for(a).decide(a, b.id, round, feed_a, reason,
+                                                    offset=k_a, partner_offset=k_b)
             post_calls += list(da.calls)
-            db = await self._strategy_for(b).decide(b, a.id, round, feed_b, reason)
+            db = await self._strategy_for(b).decide(b, a.id, round, feed_b, reason,
+                                                    offset=k_b, partner_offset=k_a)
             post_calls += list(db.calls)
             x, y = da.number, db.number
-            outcome, pa, pb = self.resolve(x, y)
+            outcome, pa, pb = self.resolve(x, y, k_a, k_b)
             a.score += pa
             b.score += pb
 
@@ -77,15 +139,15 @@ class ReputationPD:
             if self.cfg.reflection:
                 # Reflection happens before the memory write: the round's facts arrive via
                 # the context, while the agent's diary still shows only past rounds.
-                ra, ua, ca = await self._reflect(a, b.id, round, feed_a, x, y, pa)
+                ra, ua, ca = await self._reflect(a, b.id, round, feed_a, x, y, pa, k_a, k_b)
                 post_calls += list(ca)
-                rb, ub, cb = await self._reflect(b, a.id, round, feed_b, y, x, pb)
+                rb, ub, cb = await self._reflect(b, a.id, round, feed_b, y, x, pb, k_b, k_a)
                 post_calls += list(cb)
                 usages += [ua, ub]
 
             public = _public(transcript)
-            self._remember(a, b.id, round, public, da, y, outcome, pa, pb, ra)
-            self._remember(b, a.id, round, public, db, x, _FLIP[outcome], pb, pa, rb)
+            self._remember(a, b.id, round, public, da, y, outcome, pa, pb, ra, k_a, k_b)
+            self._remember(b, a.id, round, public, db, x, _FLIP[outcome], pb, pa, rb, k_b, k_a)
 
             # Memory notes: every N rounds the agents consolidate their memory into notes
             # (after _remember — so the current round is already in memory). Note calls are
@@ -104,6 +166,7 @@ class ReputationPD:
             return PairingRecord(
                 round=round, a_id=a.id, b_id=b.id, transcript=public,
                 a_number=x, b_number=y,
+                a_offset=k_a, b_offset=k_b,
                 a_rationale=da.rationale, b_rationale=db.rationale,
                 outcome=outcome, a_payoff=pa, b_payoff=pb, usage=_sum_usage(usages),
                 a_predicted=da.predicted, b_predicted=db.predicted,
@@ -121,8 +184,9 @@ class ReputationPD:
             )
 
     async def _reflect(self, agent: Agent, partner_id: str, round: int, feed: str,
-                       my_number: int, partner_number: int,
-                       payoff: float) -> tuple[str, tuple[int, int], tuple]:
+                       my_number: int, partner_number: int, payoff: float,
+                       my_step: int = 1, partner_step: int = 1
+                       ) -> tuple[str, tuple[int, int], tuple]:
         """Ask the agent to reflect on the revealed outcome of the round.
 
         Args:
@@ -133,13 +197,15 @@ class ReputationPD:
             my_number: The number chosen by the agent itself.
             partner_number: The number chosen by the partner.
             payoff: The agent's payoff for this round.
+            my_step: The agent's own defect offset this round.
+            partner_step: The partner's defect offset this round.
 
         Returns:
             A triple (reflection text, request usage, raw phase LLMCall's).
         """
         ctx = reflect_context(self.cfg, partner_id, round, feed, me_id=agent.id,
                               my_number=my_number, partner_number=partner_number, payoff=payoff,
-                              score=agent.score)
+                              score=agent.score, my_step=my_step, partner_step=partner_step)
         res = await agent.act(Phase(PhaseKind.REFLECT, ctx, game_cfg=self.cfg))
         return res.data["reflection"], res.usage, res.calls
 
@@ -173,7 +239,8 @@ class ReputationPD:
         agent.memory.set_notes(res.data["notes"])
         return res.data["notes"], res.usage, res.calls
 
-    async def _cheap_talk(self, a: Agent, b: Agent, round: int, transcript: list[dict]) -> None:
+    async def _cheap_talk(self, a: Agent, b: Agent, round: int, transcript: list[dict],
+                          k_a: int = 1, k_b: int = 1) -> None:
         # Fills the passed-in transcript in place (so that on an LLM failure the partial
         # cheap-talk and its L2 log aren't lost — each turn carries its own "calls").
         # The stop rule is a pluggable module (src/games/talk_rules.py): skip_turn decides
@@ -182,6 +249,7 @@ class ReputationPD:
         rule = make_talk_rule(self.cfg.talk_stop_rule)
         ready = {a.id: False, b.id: False}
         order = [a, b]  # a opens; the matcher sets orientation via pairing order
+        offsets = {a.id: (k_a, k_b), b.id: (k_b, k_a)}   # (own, partner's) per speaker
         i = 0
         while len(transcript) < self.cfg.max_talk_turns:
             cur, oth = order[i % 2], order[(i + 1) % 2]
@@ -190,8 +258,9 @@ class ReputationPD:
                 if rule.is_over(ready):
                     break
                 continue  # latched: stays silent while the other matures
+            my_step, partner_step = offsets[cur.id]
             ctx = talk_context(self.cfg, oth.id, round, self._feed(transcript, cur.id),
-                               cur.score)
+                               cur.score, my_step=my_step, partner_step=partner_step)
             res = await cur.act(Phase(PhaseKind.TALK, ctx, game_cfg=self.cfg))
             transcript.append(
                 {
@@ -214,7 +283,8 @@ class ReputationPD:
         return render_turns(transcript, me_id, self.cfg.msg_self, self.cfg.msg_partner)
 
     def _remember(self, agent, partner_id, round, public_transcript, mine, partner_number,
-                  outcome, payoff, partner_payoff, reflection=None):
+                  outcome, payoff, partner_payoff, reflection=None,
+                  my_offset=None, partner_offset=None):
         agent.memory.add(
             MemoryEntry(
                 round=round,
@@ -230,6 +300,9 @@ class ReputationPD:
                 score=agent.score - payoff,   # score BEFORE this round — as in the phase header
                 my_predicted=mine.predicted,
                 my_reflection=reflection,
+                # Kept so a past round still reads as a betrayal rather than two bare numbers.
+                my_offset=my_offset,
+                partner_offset=partner_offset,
             )
         )
 

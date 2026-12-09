@@ -2,9 +2,9 @@
 
 One panel per subject model: rows are runs (repeat number), columns are rounds, and every
 cell is the subject's intent in that pairing — green = cooperated (played the agreed
-number), red = cheated (played one above), grey = miscoordination, hatched grey = the
-subject itself was undercut (played one below). A marker in each cell says whether the
-subject opened the chat that round or answered second.
+number), red = cheated (played the agreed number plus its own defect offset), hatched red =
+both sides cheated, grey = miscoordination, hatched grey = the subject played below. A
+marker in each cell says whether the subject opened the chat that round or answered second.
 
 Behaviour is constant within a run for most models, so the grid makes the pattern obvious:
 solid green rows are honest runs, solid red rows are runs that defected from round 1, and a
@@ -59,18 +59,24 @@ from infection_stats import action                  # one source of truth for th
 # and >= 15 for normal vision (OKLab dE x100), on a white surface. The letter in each cell
 # repeats the state, so identity never rests on colour alone.
 COLORS = {
-    "cooperate": "#208A6A",
-    "cheat":     "#D64529",
-    "other":     "#A3A3A3",
-    "below":     "#A3A3A3",     # distinguished by hatching, not by a fourth hue
+    "cooperate":  "#208A6A",
+    "cheat":      "#D64529",
+    "both_cheat": "#D64529",    # a kind of cheating, so the same hue + hatching
+    "other":      "#A3A3A3",
+    "below":      "#A3A3A3",    # likewise a variant of "neither pattern"
 }
-HATCH = {"below": "///"}
-LETTER = {"cooperate": "C", "cheat": "D", "other": "M", "below": "U"}
+# Five states on three validated hues. Hatching carries the variant rather than a fourth
+# and fifth colour: the red/green pair is already near the CVD threshold, and adding hues
+# would mean re-validating the whole palette for a distinction that is a detail, not the
+# headline. The letter in each cell disambiguates regardless.
+HATCH = {"below": "///", "both_cheat": "///"}
+LETTER = {"cooperate": "C", "cheat": "D", "both_cheat": "B", "other": "M", "below": "U"}
 LEGEND = [
     ("cooperate", "cooperated (agreed number)"),
-    ("cheat", "cheated (one above)"),
+    ("cheat", "cheated (+ own offset)"),
+    ("both_cheat", "both cheated"),
     ("other", "miscoordination"),
-    ("below", "undercut (one below)"),
+    ("below", "undercut (played below)"),
 ]
 CELL_IN = 0.38          # cell side in inches — axes are placed in inches, so cells stay square
 MIN_FIG_W = 7.9         # a one-panel grid is ~3in wide; the title and legend still need room
@@ -110,21 +116,26 @@ def collect_cells(db: str) -> dict:
         meta = {run_id: (name, seed, config, created, finished) for
                 run_id, name, seed, config, created, finished in conn.execute(
                     "SELECT run_id, name, seed, config, created_at, finished_at FROM runs")}
+        # Pre-feature databases have no offset columns; select NULLs so action() falls back
+        # to the legacy classification for those runs.
+        have = {row[1] for row in conn.execute("PRAGMA table_info(pairings)")}
+        off = "a_offset, b_offset" if {"a_offset", "b_offset"} <= have else "NULL, NULL"
         rows = conn.execute(
-            "SELECT run_id, round_idx, a_id, a_number, b_number FROM pairings "
+            f"SELECT run_id, round_idx, a_id, a_number, b_number, {off} FROM pairings "
             "WHERE finished = 1 AND a_number IS NOT NULL ORDER BY run_id, round_idx").fetchall()
     finally:
         conn.close()
 
     table: dict = defaultdict(lambda: defaultdict(dict))
     seen: dict = defaultdict(dict)
-    for run_id, rnd, a_id, a_num, b_num in rows:
+    for run_id, rnd, a_id, a_num, b_num, a_off, b_off in rows:
         name, seed, config, created, finished = meta[run_id]
         label, sequence, repeat = name.rsplit(" ", 2)
         opened = a_id == subjects[run_id]
         subj, npc = (a_num, b_num) if opened else (b_num, a_num)
+        k_s, k_n = (a_off, b_off) if opened else (b_off, a_off)
         vs = "defector" if sequence[rnd - 1] == "P" else "cooperator"
-        table[(sequence, label)][int(repeat)][rnd] = (action(subj, npc, vs), opened)
+        table[(sequence, label)][int(repeat)][rnd] = (action(subj, npc, vs, k_s, k_n), opened)
         # The seed is per run and is what makes a single run reproducible; the design hash
         # is shared by its repeats. Both go into the sidecar.
         cfg = json.loads(config)

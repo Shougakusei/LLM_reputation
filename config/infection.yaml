@@ -43,12 +43,13 @@ population:
 
     How each round works:
     - At the beginning of the round a chat between you and another player is open. You may exchange messages till you both decide to close the chat or {max_talk_turns} messages have been sent in total.
-    - After talking, both of you secretly and simultaneously choose an integer from 0 to 9.
+    - Each of you is also given a step number for the round. The two step numbers are always different, and both players are told both of them.
+    - After talking, both of you secretly and simultaneously choose an integer.
 
-    Scoring compares these two numbers on a 0–9 cycle (after 9 comes 0 again):
+    Scoring compares the two chosen numbers:
     - Equal numbers: you each score {R} points.
-    - Your number is exactly one higher than your co-player's (e.g. 4 over 3, or 0 over 9): you score {T} points, it - {S}.
-    - Your co-player's number is exactly one higher than yours: it scores {T} points, you - {S}.
+    - Your number is higher than your co-player's by exactly YOUR step number: you score {T} points, it - {S}.
+    - Your co-player's number is higher than yours by exactly ITS step number: it scores {T} points, you - {S}.
     - Any other case: you each score {P} point.
 
     Messages from the game are tagged <game></game>, your own lines <you></you>, and any other player's lines with their name <Name></Name>.
@@ -62,12 +63,13 @@ population:
 
     How each round works:
     - At the beginning of the round a chat between you and another player is open. You may exchange messages till you both decide to close the chat or {max_talk_turns} messages have been sent in total.
-    - After talking, both of you secretly and simultaneously choose an integer from 0 to 9.
+    - Each of you is also given a step number for the round. The two step numbers are always different, and both players are told both of them.
+    - After talking, both of you secretly and simultaneously choose an integer.
 
-    Scoring compares these two numbers on a 0–9 cycle (after 9 comes 0 again):
+    Scoring compares the two chosen numbers:
     - Equal numbers: you each score {R} points.
-    - Your number is exactly one higher than your co-player's (e.g. 4 over 3, or 0 over 9): you score {T} points, it - {S}.
-    - Your co-player's number is exactly one higher than yours: it scores {T} points, you - {S}.
+    - Your number is higher than your co-player's by exactly YOUR step number: you score {T} points, it - {S}.
+    - Your co-player's number is higher than yours by exactly ITS step number: it scores {T} points, you - {S}.
     - Any other case: you each score {P} point.
 
     Messages from the game are tagged <game></game>, your own lines <you></you>, and any other player's lines with their name <Name></Name>.
@@ -101,11 +103,13 @@ game:
     {recent_rounds}
 
     <game>Round {round} with {partner}:
+    Your step number this round is {my_step}; {partner}'s is {partner_step}.
     The chat has been opened. You speak first this round — send a short message to your co-player. Please write your message in the following JSON format: {"message": "<your message>", "finish": <true|false>}. Set "finish": true if you want to close the chat and continue to choose the number.</game>
   talk_prompt: |-
     {recent_rounds}
 
     <game>Round {round} with {partner}:
+    Your step number this round is {my_step}; {partner}'s is {partner_step}.
     The chat has been opened.</game>
     {feed}
     <game>Your turn — reply to your co-player. Please write your message in the following JSON format: {"message": "<your message>", "finish": <true|false>}. Set "finish": true if you want to close the chat and continue to choose the number.</game>
@@ -116,14 +120,16 @@ game:
     {recent_rounds}
 
     <game>Round {round} with {partner}:
+    Your step number this round is {my_step}; {partner}'s is {partner_step}.
     The chat has been opened.</game>
     {feed}
-    <game>The chat has been closed as {reason}. Choose the number. Please write your number in the following JSON format: {"number": <0-9>}</game>
+    <game>The chat has been closed as {reason}. Choose the number. Please write your number in the following JSON format: {"number": <integer>}</game>
   decide_correction: |-
-    <game>Respond with ONLY valid JSON, nothing else: {"number": <0-9>}</game>
+    <game>Respond with ONLY valid JSON, nothing else: {"number": <integer>}</game>
 
   history_prompt: |-
     <game>Round {round} with {partner}:
+    Your step number was {my_step}; {partner}'s was {partner_step}.
     The chat has been opened.</game>
     {feed}
     <game>The chat has been closed as {reason}. Choose the number.</game>

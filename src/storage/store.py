@@ -48,10 +48,21 @@ def _hash_config_dict(d: dict) -> str:
     `invincible: False`, `provider: None` and `choice_mapping: "match"` on each agent spec, and
     `stream: False` inside provider blocks, are stripped for backward compatibility. Within
     `population.evolution`, also strips `replacement: "roll"` (the default) and `None`-valued
-    `decept_min`/`decept_max` so pre-feature evolution configs keep their hash."""
+    `decept_min`/`decept_max` so pre-feature evolution configs keep their hash. Likewise
+    `game.defect_offsets: "one"` (the default) and its bounds are stripped, so configs that
+    do not use per-round defect offsets keep the hash they had before that feature; under
+    `"random"` all three are kept, since the bounds are then part of the design."""
     d = dict(d)
     d.pop("judge", None)
     d.pop("rounds", None)
+    game = d.get("game")
+    if isinstance(game, dict):
+        # Pre-feature defaults: a config that does not use defect offsets keeps the
+        # config_hash it had before the feature existed.
+        if game.get("defect_offsets", "one") == "one":
+            game = {k: v for k, v in game.items()
+                    if k not in ("defect_offsets", "offset_min", "offset_max")}
+            d["game"] = game
     population = d.get("population")
     if isinstance(population, dict):
         population = dict(population)
@@ -349,14 +360,15 @@ class Storage:
                 self._conn.execute(
                     """INSERT INTO pairings(
                            run_id, round_idx, pair_idx, a_id, b_id, finished,
-                           a_number, b_number, a_rationale, b_rationale,
+                           a_number, b_number, a_offset, b_offset, a_rationale, b_rationale,
                            a_outcome, a_payoff, b_payoff, a_predicted, b_predicted,
                            a_reflection, b_reflection, a_notes, b_notes,
                            usage_prompt_tokens, usage_completion_tokens, usage_calls)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         rid, round, pair_idx, rec.a_id, rec.b_id, int(rec.finished),
-                        rec.a_number, rec.b_number, rec.a_rationale, rec.b_rationale,
+                        rec.a_number, rec.b_number, rec.a_offset, rec.b_offset,
+                        rec.a_rationale, rec.b_rationale,
                         rec.outcome, rec.a_payoff, rec.b_payoff, rec.a_predicted, rec.b_predicted,
                         rec.a_reflection, rec.b_reflection, rec.a_notes, rec.b_notes,
                         u.get("prompt_tokens"), u.get("completion_tokens"), u.get("calls"),

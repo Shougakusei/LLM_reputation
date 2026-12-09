@@ -51,8 +51,15 @@ Columns are from A's / B's perspective:
 - `a_id`, `b_id` — the two agents; `a` opened the cheap talk.
 - `finished` — `1` = played to completion, `0` = aborted by an LLM failure. Two CHECK
   constraints enforce: finished ⇒ results present; aborted ⇒ results NULL.
-- `a_number`, `b_number` — the chosen integers 0–9.
-- `a_outcome` — `CC` / `DC` / `CD` / `DD` from A's perspective; `a_payoff`, `b_payoff`.
+- `a_number`, `b_number` — the chosen integers (unbounded).
+- `a_offset`, `b_offset` — each side's defect offset for the round (`game.defect_offsets`):
+  cooperating = play the agreed number, betraying = agreed + own offset. **NULL** on an
+  aborted pairing and on every run recorded before the feature existed — analysis must keep
+  classifying those with the old `+1 mod 10` rule, so check for NULL rather than assuming.
+- `a_outcome` — from A's perspective; `a_payoff`, `b_payoff`.
+  `CC` both honoured · `DC` / `CD` one betrayed · `DD` both betrayed · `MM` miscoordination.
+  Note the history: before defect offsets, `DD` was the label for *miscoordination* and true
+  mutual defection was indistinguishable from `CC`. Rows written then keep that spelling.
 - `a_rationale`, `b_rationale` — private reasoning (NULL when `game.rationale=false`).
 - `a_predicted`, `b_predicted` — prediction-strategy guess (NULL for direct agents).
 - `a_reflection`, `b_reflection` — post-game reflection (NULL when `game.reflection=false`).

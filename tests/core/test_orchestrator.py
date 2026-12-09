@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -246,3 +247,42 @@ async def test_no_evolution_events_without_config(providers):
     plans = {}
     await _run(_cfg(n=4, rounds=2), observer=lambda r, p, recs: plans.__setitem__(r, p))
     assert plans[1].events == [] and plans[2].events == []
+
+
+# --- defect offsets ----------------------------------------------------------
+
+def _cfg_offsets(n=4, rounds=4, seed=0):
+    """Same episode, with per-round random defect offsets turned on."""
+    return replace(_cfg(n=n, rounds=rounds, seed=seed),
+                   game=GameCfg(max_talk_turns=0, defect_offsets="random",
+                                offset_min=1, offset_max=9))
+
+
+def _offsets(recs):
+    return [(r.a_offset, r.b_offset) for r in recs]
+
+
+async def test_offsets_are_recorded_and_distinct(providers):
+    seen = []
+    await _run(_cfg_offsets(), observer=lambda r, p, recs: seen.extend(recs))
+    assert seen
+    for rec in seen:
+        assert rec.a_offset != rec.b_offset      # equal offsets would hide mutual defection
+        assert 1 <= rec.a_offset <= 9 and 1 <= rec.b_offset <= 9
+
+
+async def test_resume_reproduces_the_same_offsets(providers):
+    # like the pairings above: the per-pairing stream is keyed by (seed, round, pair_idx),
+    # so replaying from round 3 must draw exactly what the full run drew.
+    full, resumed = {}, {}
+    await _run(_cfg_offsets(), observer=lambda r, p, recs: full.__setitem__(r, _offsets(recs)))
+    await _run(_cfg_offsets(),
+               observer=lambda r, p, recs: resumed.__setitem__(r, _offsets(recs)),
+               start_round=3)
+    assert resumed[3] == full[3] and resumed[4] == full[4]
+
+
+async def test_one_mode_records_offsets_of_one(providers):
+    seen = []
+    await _run(_cfg(), observer=lambda r, p, recs: seen.extend(recs))
+    assert seen and all((r.a_offset, r.b_offset) == (1, 1) for r in seen)

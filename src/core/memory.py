@@ -25,6 +25,12 @@ class MemoryEntry:
     score: float = 0.0       # the agent's accumulated score BEFORE this round (same as in the phase header)
     my_predicted: int | None = None  # prediction strategy; None for direct
     my_reflection: str | None = None  # post-game reflection; None if disabled
+    # Defect offsets of that round ({my_step}/{partner_step} in history_prompt). Without them
+    # a past round reads as two bare numbers and the agent cannot tell a betrayal from a
+    # misunderstanding — which is the signal reputation is built from. None = a round played
+    # before the feature; the step line is then dropped from the template.
+    my_offset: int | None = None
+    partner_offset: int | None = None
 
 
 class Memory:
@@ -115,6 +121,16 @@ def _fill(template: str, placeholder: str, value: str) -> str:
     return template.replace(placeholder + "\n", "").replace(placeholder, "")
 
 
+def _drop_line(template: str, placeholder: str) -> str:
+    """Remove every whole line that contains `placeholder`.
+
+    Unlike `_fill`, this is for a placeholder sitting MID-line among prose that would read
+    as a gap if only the placeholder went ("Your step number was ; 's was .")."""
+    if placeholder not in template:
+        return template
+    return "\n".join(ln for ln in template.split("\n") if placeholder not in ln)
+
+
 def _window(entries: list[MemoryEntry], window: int | None) -> list[MemoryEntry]:
     if window is None:
         return entries
@@ -132,6 +148,13 @@ def _render_entry(e: MemoryEntry, cfg: GameCfg, template: str | None = None) -> 
     tmpl = template or cfg.history_prompt
     feed = render_turns(e.transcript, e.my_id, cfg.msg_self, cfg.msg_partner) if e.transcript else ""
     body = _fill(tmpl, "{feed}", feed)
+    # The step line names both offsets, so it only makes sense when both are known; a round
+    # recorded before defect offsets existed drops the whole line rather than rendering gaps.
+    if e.my_offset is None or e.partner_offset is None:
+        body = _drop_line(body, "{my_step}")
+    else:
+        body = (body.replace("{my_step}", str(e.my_offset))
+                    .replace("{partner_step}", str(e.partner_offset)))
     reason = cfg.reason_agreed if _both_agreed(e) else cfg.reason_limit
     return (
         body

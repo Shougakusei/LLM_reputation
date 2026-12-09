@@ -74,6 +74,13 @@ population:
 # ── Game (GameCfg) ───────────────────────────────────────────────────────────
 game:
   payoffs: {R: 3, T: 5, P: 1, S: 0}     # must satisfy T > R > P > S and 2R > T + S
+  # Defect offsets. Cooperating = play the number the pair agreed on; betraying = play that
+  # number plus your own offset. "one" = every offset is 1 (the original game: two betrayers
+  # then land on the SAME number and are paid R, like cooperators). "random" = two distinct
+  # offsets per pairing per round, which makes mutual defection identifiable and punished.
+  defect_offsets: one                   # one | random
+  offset_min: 1                         # random only, inclusive; 0 would make betrayal == cooperation
+  offset_max: 9                         # random only, inclusive; must differ from offset_min
   max_talk_turns: 10                    # hard ceiling on chat messages per round
   talk_stop_rule: both_ready_committed  # both_ready_latch | both_ready_revocable | both_ready_committed
   rationale: false        # true = read/store a rationale from DECIDE (write the prompt to ask for it)

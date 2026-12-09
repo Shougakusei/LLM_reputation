@@ -16,15 +16,16 @@ class PredictionStrategy:
         """Initialize the strategy with a prediction-to-choice mapping.
 
         Args:
-            mapping: Pure function predicted number -> own choice (0..9).
+            mapping: Pure function (predicted number, own defect offset) -> own choice.
             game_cfg: Game configuration (predict_prompt template and rationale flag).
         """
         self._mapping = mapping
         self._game = game_cfg
         self._rationale = game_cfg.rationale
 
-    async def decide(self, agent: Agent, partner_id: str, round: int,
-                     feed: str, reason: str = "") -> Decision:
+    async def decide(self, agent: Agent, partner_id: str, round: int, feed: str,
+                     reason: str = "", offset: int = 1,
+                     partner_offset: int = 1) -> Decision:
         """Ask for a prediction of the partner's number and map it to the final choice.
 
         Args:
@@ -33,19 +34,22 @@ class PredictionStrategy:
             round: Round number.
             feed: Rendered negotiation history.
             reason: Why the chat closed (for the closing line in the prompt, same as in decide).
+            offset: This agent's defect offset for the round (used by the "offset" mapping).
+            partner_offset: The partner's offset — shown to the agent, never applied to it.
 
         Returns:
             Decision with the final number (after mapping), the prediction, and the rationale.
         """
         res = await agent.act(
             Phase(PhaseKind.PREDICT,
-                  predict_context(self._game, partner_id, round, feed, agent.score, reason),
+                  predict_context(self._game, partner_id, round, feed, agent.score, reason,
+                                  my_step=offset, partner_step=partner_offset),
                   game_cfg=self._game)
         )
         predicted = res.data["number"]
         rationale = res.data["rationale"] if self._rationale else ""
         return Decision(
-            number=self._mapping(predicted),
+            number=self._mapping(predicted, offset),
             rationale=rationale,
             predicted=predicted,
             predicted_rationale=rationale if self._rationale else None,

@@ -13,7 +13,7 @@ class Decision:
     """Result of an agent's decision in a single game.
 
     Attributes:
-        number: Final choice 0..9 that goes into the payoff calculation.
+        number: The number actually played, after the mapping (unbounded).
         rationale: Rationale saved to memory and the record.
         predicted: Predicted partner number (None for the direct strategy).
         predicted_rationale: Rationale for the prediction (None for direct).
@@ -32,8 +32,9 @@ class Decision:
 class PlayStrategy(Protocol):
     """Play strategy protocol: turns the round state into an agent decision."""
 
-    async def decide(self, agent: Agent, partner_id: str, round: int,
-                     feed: str, reason: str = "") -> Decision: ...
+    async def decide(self, agent: Agent, partner_id: str, round: int, feed: str,
+                     reason: str = "", offset: int = 1,
+                     partner_offset: int = 1) -> Decision: ...
 
 
 def make_strategy(play_strategy: str, prediction_mapping: str, game_cfg,
@@ -44,7 +45,8 @@ def make_strategy(play_strategy: str, prediction_mapping: str, game_cfg,
         play_strategy: "direct" | "prediction".
         prediction_mapping: name of the predict->choice mapping (needed only for prediction).
         game_cfg: GameCfg — prompt templates for the decide/predict phases.
-        choice_mapping: name of the decided->played mapping (direct only; "match" = as is).
+        choice_mapping: name of the decided->played mapping (direct only; "match" = as is,
+            "offset" = betray by the agent's own per-round offset).
 
     Returns:
         Strategy instance matching the given name.

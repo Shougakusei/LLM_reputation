@@ -70,8 +70,13 @@ async def run_episode(cfg: EpisodeCfg, pop: Population, *, observer: Observer | 
         if ev_events:
             plan = replace(plan, events=ev_events + plan.events)
         recs = await asyncio.gather(*[                                  # fail-fast (C2)
-            _guarded(game.play_pairing(pop.get(a), pop.get(b), r), sem)
-            for a, b in plan.pairings
+            # Each pairing gets its own deterministic stream, keyed by round AND position in
+            # the plan: concurrent pairings cannot interfere, and what the game draws from it
+            # (defect offsets) is a pure function of (seed, round, pair_idx) — so a resumed
+            # run re-derives the same values, like the matchmaker above.
+            _guarded(game.play_pairing(pop.get(a), pop.get(b), r,
+                                       random.Random(f"{cfg.seed}:pairing:{r}:{i}")), sem)
+            for i, (a, b) in enumerate(plan.pairings)
         ])
         for c in plan.idle:
             pop.get(c).score += cfg_r.idle_payoff                      # C3
